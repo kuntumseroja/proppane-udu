@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ApproveButton } from "@/components/ApproveButton";
 import { PanelService, setServiceForTests, startOfDayWib } from "@/lib/service";
 import { api } from "@/lib/api";
+import { createGuard } from "@/lib/guard";
 
 const NOW = new Date("2026-12-04T15:00:00Z");
 const ts = (offsetSec: number) => String(Math.floor(NOW.getTime() / 1000) + offsetSec);
@@ -120,5 +121,37 @@ describe("roster + captured today + modes", () => {
     expect((await svc.getModes()).find((m) => m.ruleId === "rent-reminder")!.mode).toBe("off");
     expect((await api.setMode({ ruleId: "nope", mode: "off" })).status).toBe(400);
     expect((await api.setMode({ ruleId: "rent-reminder", mode: "bogus" })).status).toBe(400);
+  });
+});
+
+describe("in-flight guard (double-click)", () => {
+  it("second call while first is in flight is ignored; allowed again after it settles", async () => {
+    const g = createGuard();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const action = vi.fn(async () => {
+      await gate;
+      return "ok";
+    });
+    const first = g.run(action);
+    const second = g.run(action); // same tick, e.g. double-click
+    expect(g.busy).toBe(true);
+    release();
+    expect(await first).toBe("ok");
+    expect(await second).toBeUndefined();
+    expect(action).toHaveBeenCalledTimes(1);
+    expect(g.busy).toBe(false);
+    await g.run(action);
+    expect(action).toHaveBeenCalledTimes(2);
+  });
+
+  it("releases the guard when the action throws", async () => {
+    const g = createGuard();
+    await expect(g.run(async () => { throw new Error("x"); })).rejects.toThrow("x");
+    expect(g.busy).toBe(false);
+  });
+
+  it("ApproveButton is disabled while pending", () => {
+    expect(renderToStaticMarkup(<ApproveButton sessionExpired={false} pending />)).toMatch(/<button[^>]*disabled/);
   });
 });
