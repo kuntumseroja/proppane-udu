@@ -1,0 +1,113 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ApproveButton } from "@/components/ApproveButton";
+import { PanelService, setServiceForTests, startOfDayWib } from "@/lib/service";
+import { api } from "@/lib/api";
+
+const NOW = new Date("2026-12-04T15:00:00Z");
+const ts = (offsetSec: number) => String(Math.floor(NOW.getTime() / 1000) + offsetSec);
+const FRESH = ts(-60);
+const STALE = ts(-25 * 3600);
+
+function waBody(id: string, from: string, text: string, timestamp: string) {
+  return {
+    entry: [{ changes: [{ value: { metadata: { phone_number_id: "PN1" }, messages: [{ id, from, type: "text", timestamp, text: { body: text } }] } }] }],
+  };
+}
+
+let send: ReturnType<typeof vi.fn>;
+let svc: PanelService;
+
+beforeEach(async () => {
+  send = vi.fn().mockResolvedValue(undefined);
+  svc = await PanelService.create({ env: { KILL_SWITCH: "0" }, sendPort: { send }, now: () => NOW });
+  setServiceForTests(Promise.resolve(svc));
+  await svc.setMode("inbound-lead-qualify", "auto");
+});
+
+const inbound = (id: string, t: string) => svc.host.handle("POST", "/webhook/whatsapp", { body: waBody(id, "6289999999999", "Halo, kamar kosong?", t) });
+
+describe("approve-send", () => {
+  it("expired session → 409 error, no send, ticket not approved", async () => {
+    await inbound("w1", STALE);
+    const list = (await api.listTickets()).body as { tickets: { id: string; sessionExpired: boolean }[] };
+    expect(list.tickets[0].sessionExpired).toBe(true);
+
+    const r = await api.approveSend("tkt_w1");
+    expect(r.status).toBe(409);
+    expect(JSON.stringify(r.body)).toContain("Sesi WhatsApp");
+    expect(send).not.toHaveBeenCalled();
+    expect((await svc.getTicket("tkt_w1"))!.status).toBe("open");
+  });
+
+  it("fresh session → sent, ticket done, message_sent does not count as captured", async () => {
+    await inbound("w2", FRESH);
+    const r = await api.approveSend("tkt_w2");
+    expect(r.status).toBe(200);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect((await svc.getTicket("tkt_w2"))!.status).toBe("done");
+    expect(svc.summary()).toEqual({ idr: 0, leadsBooked: 0, roomsUnblocked: 0 });
+  });
+
+  it("kill switch blocks with error", async () => {
+    const ks = await PanelService.create({ env: { KILL_SWITCH: "1" }, sendPort: { send }, now: () => NOW });
+    setServiceForTests(Promise.resolve(ks));
+    await ks.setMode("inbound-lead-qualify", "auto");
+    await ks.host.handle("POST", "/webhook/whatsapp", { body: waBody("w3", "6289999999999", "Halo", FRESH) });
+    const r = await api.approveSend("tkt_w3");
+    expect(r.status).toBe(409);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("unknown ticket → 404", async () => {
+    expect((await api.approveSend("tkt_nope")).status).toBe(404);
+  });
+});
+
+describe("ApproveButton", () => {
+  it("is disabled with an alert when session_expired", () => {
+    const html = renderToStaticMarkup(<ApproveButton sessionExpired />);
+    expect(html).toMatch(/<button[^>]*disabled/);
+    expect(html).toContain("Setujui kirim");
+    expect(html).toContain('data-testid="session-expired"');
+  });
+  it("is enabled when session is live", () => {
+    const html = renderToStaticMarkup(<ApproveButton sessionExpired={false} />);
+    expect(html).not.toMatch(/<button[^>]*disabled/);
+  });
+  it("shows error from a failed approve", () => {
+    expect(renderToStaticMarkup(<ApproveButton sessionExpired={false} error="Kill switch aktif" />)).toContain("Kill switch aktif");
+  });
+});
+
+describe("roster + captured today + modes", () => {
+  it("uploads roster CSV; invalid CSV is 400 and keeps previous roster", async () => {
+    const ok = await api.uploadRoster("phone,room,due_date,amount_idr,status\n081234567890,A1,2026-12-05,1500000,unpaid\n");
+    expect(ok).toEqual({ status: 200, body: { count: 1 } });
+    expect(svc.roster[0].phone).toBe("+6281234567890");
+    expect((await api.uploadRoster("bad")).status).toBe(400);
+    expect(svc.roster).toHaveLength(1);
+  });
+
+  it("confirm → summary: IDR, leads, rooms; idempotent by id; rejects bad input", async () => {
+    await api.confirmCapture({ kind: "owner_confirmed_payment", amountIdr: 1_500_000, id: "p1" });
+    await api.confirmCapture({ kind: "owner_confirmed_payment", amountIdr: 1_500_000, id: "p1" });
+    await api.confirmCapture({ kind: "lead_booked" });
+    await api.confirmCapture({ kind: "room_unblocked" });
+    expect((await api.summary()).body).toEqual({ idr: 1_500_000, leadsBooked: 1, roomsUnblocked: 1 });
+    expect((await api.confirmCapture({ kind: "owner_confirmed_payment" })).status).toBe(400);
+    expect((await api.confirmCapture({ kind: "message_sent" })).status).toBe(400);
+  });
+
+  it("'today' starts at midnight WIB", () => {
+    expect(startOfDayWib(NOW).toISOString()).toBe("2026-12-03T17:00:00.000Z");
+  });
+
+  it("per-SOP mode toggle persists a new policy version", async () => {
+    const r = await api.setMode({ ruleId: "rent-reminder", mode: "off" });
+    expect(r.status).toBe(200);
+    expect((await svc.getModes()).find((m) => m.ruleId === "rent-reminder")!.mode).toBe("off");
+    expect((await api.setMode({ ruleId: "nope", mode: "off" })).status).toBe(400);
+    expect((await api.setMode({ ruleId: "rent-reminder", mode: "bogus" })).status).toBe(400);
+  });
+});
