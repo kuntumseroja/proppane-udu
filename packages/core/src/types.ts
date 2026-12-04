@@ -43,8 +43,9 @@ export interface Mandate {
 
 export type Decision =
   | { kind: "ignore"; reason: string }
-  | { kind: "observe"; ruleId: string; reason: string }
-  | { kind: "accept"; ruleId: string; mandate: Mandate };
+  | { kind: "observe_would_accept"; ruleId: string; reason: string }
+  | { kind: "accept"; ruleId: string; mandate: Mandate }
+  | { kind: "needs_human"; ruleId?: string; reason: string };
 
 export interface Ticket {
   id: string;
