@@ -3,3 +3,30 @@
 WhatsApp agent for quiet money/lead capture under rules: it speaks only when a person must act or can use a result.
 
 > **Warning:** installs default to `observe` mode — it records decisions but sends nothing. Switching to `auto` is an explicit opt-in.
+
+## Pilot quick start (30-day wedge)
+
+> **LOCALHOST ONLY.** Panel pages and `/api/*` have no auth and the webhook does not yet verify `X-Hub-Signature-256`. Do not expose either to the internet. See [docs/pilot-checklist.md](docs/pilot-checklist.md).
+
+### Run
+
+```bash
+pnpm install
+pnpm -r test
+
+# Host (standalone HTTP, default :3000)
+KILL_SWITCH=0 WHATSAPP_VERIFY_TOKEN=<token> pnpm --filter @proppane/host start
+
+# Panel (Next.js; also embeds the host in-process and serves /api/webhook/whatsapp)
+pnpm --filter @proppane/panel dev      # http://localhost:3000 (pick another port if host is also running: -p 3001)
+```
+
+Optional env: `DATABASE_URL` (Postgres), `WHATSAPP_TOKEN`, `LLM_API_KEY`, `KILL_SWITCH=1` (halts all sends).
+
+### Pilot loop
+
+1. **Import roster CSV** on the panel `/roster` page. Header must be exactly `phone,room,due_date,amount_idr,status`; one row per phone (1:1 join, duplicates rejected).
+2. **Connect a WhatsApp test number** (Meta Cloud API test number). Webhook callback: `<panel>/api/webhook/whatsapp`, verify token = `WHATSAPP_VERIFY_TOKEN`. Use a tunnel only for the test number, with no real tenant data, until signature verification lands.
+3. **Stay in `observe`** (default). Message the test number from roster phones; tickets and decisions appear on `/`. Nothing is sent.
+4. Review a week of decisions. Only then consider flipping the mode toggle to `auto` per SOP.
+5. **Confirm one payment on the ledger**: after the owner sees the money arrive, record `owner_confirmed_payment` with the amount (panel capture confirm / `POST /api/captures/confirm`). Duplicates are rejected.
