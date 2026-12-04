@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:http";
 import { evaluate } from "@proppane/core/src/eval.js";
-import { runAssignment, type SendPort } from "@proppane/core/src/executor.js";
+import { runAssignment, type ExecutorResult, type SendPort } from "@proppane/core/src/executor.js";
 import { defaultSopPack } from "@proppane/core/src/sop/index.js";
 import type { Assessment } from "@proppane/core/src/policy.js";
 import type { Decision, Policy, Ticket, Trigger } from "@proppane/core/src/types.js";
@@ -133,6 +133,28 @@ export async function createHost(opts: HostOpts = {}) {
     return decisions;
   }
 
+  /**
+   * Approve a ticket and attempt the send via the executor (kill switch, mandate,
+   * approval and 24h session gates all enforced there). Marks the ticket done only on "sent".
+   */
+  async function approveAndSend(ticketId: string): Promise<ExecutorResult> {
+    const ticket = (await store.listTickets()).find((t) => t.id === ticketId);
+    if (!ticket) throw new Error(`unknown ticket ${ticketId}`);
+    const cap = (await store.listCaptures()).find((c) => `tkt_${c.id}` === ticketId);
+    if (!cap) throw new Error(`no inbound capture for ${ticketId}`);
+    const approved: Ticket = { ...ticket, status: "approved" };
+    await store.saveTicket(approved);
+    const result = await runAssignment(approved, sendPort, {
+      to: cap.from,
+      text: approved.mandate?.snapshot.template ?? "",
+      killSwitch,
+      now: now(),
+      lastInboundAt: cap.receivedAt,
+    });
+    if (result === "sent") await store.saveTicket({ ...approved, status: "done" });
+    return result;
+  }
+
   async function handle(method: string, path: string, req: HttpReq = {}): Promise<HttpRes> {
     if (path !== "/webhook/whatsapp") return { status: 404, body: "not found" };
     if (method === "GET") {
@@ -174,5 +196,5 @@ export async function createHost(opts: HostOpts = {}) {
     return new Promise((resolve) => server.listen(port, () => resolve(server)));
   }
 
-  return { store, handle, processTriggers, listen, close: () => store.close() };
+  return { store, handle, processTriggers, approveAndSend, listen, close: () => store.close() };
 }

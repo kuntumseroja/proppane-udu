@@ -5,7 +5,11 @@ import { assess, parseAssessment } from "../src/llm.js";
 
 const VERIFY = "vtok";
 
-function waBody(id: string, from: string, text: string) {
+const NOW = new Date("2026-12-04T15:00:00Z");
+const FRESH_TS = String(Math.floor(NOW.getTime() / 1000) - 60); // 1 min before host clock
+const STALE_TS = String(Math.floor(NOW.getTime() / 1000) - 25 * 3600);
+
+function waBody(id: string, from: string, text: string, ts = "1764860000") {
   return {
     entry: [
       {
@@ -13,7 +17,7 @@ function waBody(id: string, from: string, text: string) {
           {
             value: {
               metadata: { phone_number_id: "PN1" },
-              messages: [{ id, from, type: "text", timestamp: "1764860000", text: { body: text } }],
+              messages: [{ id, from, type: "text", timestamp: ts, text: { body: text } }],
             },
           },
         ],
@@ -27,7 +31,7 @@ async function boot(env: Record<string, string> = {}) {
   const host = await createHost({
     env: { WHATSAPP_VERIFY_TOKEN: VERIFY, KILL_SWITCH: "0", ...env },
     sendPort: { send },
-    now: () => new Date("2026-12-04T15:00:00Z"),
+    now: () => NOW,
   });
   return { host, send };
 }
@@ -84,17 +88,51 @@ describe("host loop (memory store)", () => {
     await host.close();
   });
 
-  it("auto rule accepts but never sends without approved ticket (and not under kill switch)", async () => {
-    const { host, send } = await boot({ KILL_SWITCH: "1" });
+  async function autoLead(host: Awaited<ReturnType<typeof boot>>["host"]) {
     const policy = (await host.store.getPolicy())!;
     await host.store.savePolicy({
       ...policy,
       version: 2,
       rules: policy.rules.map((r) => (r.trigger === "lead_inbound" ? { ...r, mode: "auto" as const } : r)),
     });
-    await host.handle("POST", "/webhook/whatsapp", { body: waBody("wamid.4", "6289999999999", "Halo") });
+  }
+
+  it("auto accept alone never sends (ticket unapproved)", async () => {
+    const { host, send } = await boot({ KILL_SWITCH: "0" });
+    await autoLead(host);
+    await host.handle("POST", "/webhook/whatsapp", { body: waBody("wamid.4", "6289999999999", "Halo", FRESH_TS) });
     const [d] = await host.store.listDecisions();
     expect(d.decision.kind).toBe("accept");
+    expect(send).not.toHaveBeenCalled();
+    await host.close();
+  });
+
+  it("KILL_SWITCH=1 + approved ticket + fresh session → no send", async () => {
+    const { host, send } = await boot({ KILL_SWITCH: "1" });
+    await autoLead(host);
+    await host.handle("POST", "/webhook/whatsapp", { body: waBody("wamid.5", "6289999999999", "Halo", FRESH_TS) });
+    expect(await host.approveAndSend("tkt_wamid.5")).toBe("blocked_kill_switch");
+    expect(send).not.toHaveBeenCalled();
+    await host.close();
+  });
+
+  it("KILL_SWITCH=0 + approved ticket + fresh session → send called", async () => {
+    const { host, send } = await boot({ KILL_SWITCH: "0" });
+    await autoLead(host);
+    await host.handle("POST", "/webhook/whatsapp", { body: waBody("wamid.6", "6289999999999", "Halo", FRESH_TS) });
+    expect(await host.approveAndSend("tkt_wamid.6")).toBe("sent");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0]).toBe("+6289999999999");
+    expect(send.mock.calls[0][1]).toContain("terima kasih atas minat");
+    expect((await host.store.listTickets())[0].status).toBe("done");
+    await host.close();
+  });
+
+  it("KILL_SWITCH=0 but stale session (>24h) → no send", async () => {
+    const { host, send } = await boot({ KILL_SWITCH: "0" });
+    await autoLead(host);
+    await host.handle("POST", "/webhook/whatsapp", { body: waBody("wamid.7", "6289999999999", "Halo", STALE_TS) });
+    expect(await host.approveAndSend("tkt_wamid.7")).toBe("blocked_session_expired");
     expect(send).not.toHaveBeenCalled();
     await host.close();
   });
