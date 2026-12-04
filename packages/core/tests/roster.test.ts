@@ -34,6 +34,16 @@ describe("roster", () => {
     expect(() => parseRosterCsv(bad)).toThrow(/phone/);
   });
 
+  it("rejects duplicate phones after normalization", () => {
+    const dup = `phone,room,due_date,amount_idr,status\n0812345678,A1,2026-12-05,1,unpaid\n+62812345678,B2,2026-12-05,1,unpaid\n`;
+    expect(() => parseRosterCsv(dup)).toThrow(/duplicate/);
+  });
+
+  it("rejects empty amount_idr", () => {
+    const bad = `phone,room,due_date,amount_idr,status\n081234567890,A1,2026-12-05,,unpaid\n`;
+    expect(() => parseRosterCsv(bad)).toThrow(/amount_idr/);
+  });
+
   it("rejects wrong header", () => {
     expect(() => parseRosterCsv("a,b\n1,2\n")).toThrow(/header/);
   });

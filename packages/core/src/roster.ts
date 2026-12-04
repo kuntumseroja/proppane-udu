@@ -35,14 +35,19 @@ export function parseRosterCsv(csv: string): RosterRow[] {
   if (lines.length === 0 || lines[0].trim() !== HEADER) {
     throw new Error(`invalid header, expected: ${HEADER}`);
   }
+  const seen = new Set<string>();
   return lines.slice(1).map((line, i) => {
     const cells = line.split(",").map((c) => c.trim());
     if (cells.length !== 5) throw new Error(`row ${i + 2}: expected 5 columns`);
     const [phone, room, dueDate, amount, status] = cells;
     if (!phone) throw new Error(`row ${i + 2}: missing phone`);
+    if (amount === "") throw new Error(`row ${i + 2}: empty amount_idr`);
     const amountIdr = Number(amount);
     if (!Number.isFinite(amountIdr)) throw new Error(`row ${i + 2}: invalid amount_idr`);
-    return { phone: normalizePhone(phone), room, dueDate, amountIdr, status };
+    const e164 = normalizePhone(phone);
+    if (seen.has(e164)) throw new Error(`row ${i + 2}: duplicate phone ${e164}`);
+    seen.add(e164);
+    return { phone: e164, room, dueDate, amountIdr, status };
   });
 }
 
