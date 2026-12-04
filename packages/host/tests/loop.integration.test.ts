@@ -2,6 +2,8 @@ import { describe, it, expect, vi } from "vitest";
 import { createHost } from "../src/server.js";
 import { MemoryStore, createStore, SCHEMA_SQL } from "../src/db.js";
 import { assess, parseAssessment } from "../src/llm.js";
+import { createSendPort } from "../src/send.js";
+import type { RosterRow } from "@proppane/core/src/roster.js";
 
 const VERIFY = "vtok";
 
@@ -26,11 +28,14 @@ function waBody(id: string, from: string, text: string, ts = "1764860000") {
   };
 }
 
-async function boot(env: Record<string, string> = {}) {
+const TENANT_ROW: RosterRow = { phone: "+6281234567890", room: "A1", dueDate: "2026-12-05", amountIdr: 1_500_000, status: "unpaid" };
+
+async function boot(env: Record<string, string> = {}, roster: RosterRow[] = []) {
   const send = vi.fn().mockResolvedValue(undefined);
   const host = await createHost({
     env: { WHATSAPP_VERIFY_TOKEN: VERIFY, KILL_SWITCH: "0", ...env },
     sendPort: { send },
+    roster,
     now: () => NOW,
   });
   return { host, send };
@@ -75,6 +80,22 @@ describe("host loop (memory store)", () => {
     await host.close();
   });
 
+  it("roster tenant asking diskon/refund with no rent/maintenance keyword → needs_human ticket, zero sends", async () => {
+    const { host, send } = await boot({}, [TENANT_ROW]);
+    await host.handle("POST", "/webhook/whatsapp", { body: waBody("wamid.t1", "6281234567890", "Boleh minta diskon bulan ini?") });
+    await host.handle("POST", "/webhook/whatsapp", { body: waBody("wamid.t2", "6281234567890", "Saya mau refund deposit") });
+    const decisions = await host.store.listDecisions();
+    expect(decisions.map((d) => d.decision.kind)).toEqual(["needs_human", "needs_human"]);
+    expect(decisions.every((d) => d.reason === "discount/refund language")).toBe(true);
+    const tickets = await host.store.listTickets();
+    expect(tickets.map((t) => [t.id, t.party, t.status])).toEqual([
+      ["tkt_wamid.t1", "tenant", "open"],
+      ["tkt_wamid.t2", "tenant", "open"],
+    ]);
+    expect(send).not.toHaveBeenCalled();
+    await host.close();
+  });
+
   it("GET /webhook/whatsapp verifies token", async () => {
     const { host } = await boot();
     const ok = await host.handle("GET", "/webhook/whatsapp", {
@@ -88,12 +109,16 @@ describe("host loop (memory store)", () => {
     await host.close();
   });
 
-  async function autoLead(host: Awaited<ReturnType<typeof boot>>["host"]) {
+  const FILLED = "Halo, terima kasih atas minat Anda. Boleh kami tahu budget dan tanggal mulai sewa?";
+
+  async function autoLead(host: Awaited<ReturnType<typeof boot>>["host"], template: string | null = FILLED) {
     const policy = (await host.store.getPolicy())!;
     await host.store.savePolicy({
       ...policy,
       version: 2,
-      rules: policy.rules.map((r) => (r.trigger === "lead_inbound" ? { ...r, mode: "auto" as const } : r)),
+      rules: policy.rules.map((r) =>
+        r.trigger === "lead_inbound" ? { ...r, mode: "auto" as const, template: template ?? r.template } : r,
+      ),
     });
   }
 
@@ -111,8 +136,9 @@ describe("host loop (memory store)", () => {
     const { host, send } = await boot({ KILL_SWITCH: "1" });
     await autoLead(host);
     await host.handle("POST", "/webhook/whatsapp", { body: waBody("wamid.5", "6289999999999", "Halo", FRESH_TS) });
-    expect(await host.approveAndSend("tkt_wamid.5")).toBe("blocked_kill_switch");
+    expect(await host.approveAndSend("tkt_wamid.5")).toEqual({ result: "blocked_kill_switch" });
     expect(send).not.toHaveBeenCalled();
+    expect((await host.store.listTickets())[0].status).toBe("open");
     await host.close();
   });
 
@@ -120,7 +146,7 @@ describe("host loop (memory store)", () => {
     const { host, send } = await boot({ KILL_SWITCH: "0" });
     await autoLead(host);
     await host.handle("POST", "/webhook/whatsapp", { body: waBody("wamid.6", "6289999999999", "Halo", FRESH_TS) });
-    expect(await host.approveAndSend("tkt_wamid.6")).toBe("sent");
+    expect(await host.approveAndSend("tkt_wamid.6")).toEqual({ result: "sent" });
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0][0]).toBe("+6289999999999");
     expect(send.mock.calls[0][1]).toContain("terima kasih atas minat");
@@ -132,9 +158,66 @@ describe("host loop (memory store)", () => {
     const { host, send } = await boot({ KILL_SWITCH: "0" });
     await autoLead(host);
     await host.handle("POST", "/webhook/whatsapp", { body: waBody("wamid.7", "6289999999999", "Halo", STALE_TS) });
-    expect(await host.approveAndSend("tkt_wamid.7")).toBe("blocked_session_expired");
+    expect(await host.approveAndSend("tkt_wamid.7")).toEqual({ result: "blocked_session_expired" });
     expect(send).not.toHaveBeenCalled();
     await host.close();
+  });
+
+  it("send port throws → send_failed with error surfaced, ticket back to open (not stuck approved)", async () => {
+    const { host, send } = await boot({ KILL_SWITCH: "0" });
+    send.mockRejectedValueOnce(new Error("whatsapp send failed: 401 bad token"));
+    await autoLead(host);
+    await host.handle("POST", "/webhook/whatsapp", { body: waBody("wamid.8", "6289999999999", "Halo", FRESH_TS) });
+    const out = await host.approveAndSend("tkt_wamid.8");
+    expect(out).toEqual({ result: "send_failed", error: "whatsapp send failed: 401 bad token" });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect((await host.store.listTickets())[0].status).toBe("open");
+    await host.close();
+  });
+
+  it("template with unfilled {placeholders} → blocked_unfilled_template, no send", async () => {
+    const { host, send } = await boot({ KILL_SWITCH: "0" });
+    await autoLead(host, null); // keep default "Halo {nama}, …"
+    await host.handle("POST", "/webhook/whatsapp", { body: waBody("wamid.9", "6289999999999", "Halo", FRESH_TS) });
+    expect(await host.approveAndSend("tkt_wamid.9")).toEqual({ result: "blocked_unfilled_template" });
+    expect(send).not.toHaveBeenCalled();
+    expect((await host.store.listTickets())[0].status).toBe("open");
+    await host.close();
+  });
+});
+
+describe("default send port", () => {
+  it("no WHATSAPP_TOKEN / WHATSAPP_PHONE_NUMBER_ID → blocked_send_unconfigured with reason, never throws, ticket open", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    const host = await createHost({ env: { KILL_SWITCH: "0", WHATSAPP_TOKEN: "tok" }, now: () => NOW });
+    const policy = (await host.store.getPolicy())!;
+    await host.store.savePolicy({
+      ...policy,
+      version: 2,
+      rules: policy.rules.map((r) => (r.trigger === "lead_inbound" ? { ...r, mode: "auto" as const, template: "Halo, terima kasih." } : r)),
+    });
+    await host.handle("POST", "/webhook/whatsapp", { body: waBody("wamid.u1", "6289999999999", "Halo", FRESH_TS) });
+    const out = await host.approveAndSend("tkt_wamid.u1");
+    expect(out.result).toBe("blocked_send_unconfigured");
+    expect(out.error).toMatch(/WHATSAPP_PHONE_NUMBER_ID/);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect((await host.store.listTickets())[0].status).toBe("open");
+    await host.close();
+    vi.unstubAllGlobals();
+  });
+
+  it("token + phone-number id → sends via Cloud API sendInSession", async () => {
+    const f = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ messages: [{ id: "wamid.out" }] }) });
+    vi.stubGlobal("fetch", f);
+    const port = createSendPort({ WHATSAPP_TOKEN: "TOK", WHATSAPP_PHONE_NUMBER_ID: "PN9" });
+    expect(port.unavailableReason).toBeUndefined();
+    await port.send("+6289999999999", "Halo");
+    const [url, init] = f.mock.calls[0];
+    expect(url).toContain("/PN9/messages");
+    expect(init.headers.Authorization).toBe("Bearer TOK");
+    expect(JSON.parse(init.body)).toMatchObject({ to: "6289999999999", text: { body: "Halo" } });
+    vi.unstubAllGlobals();
   });
 });
 

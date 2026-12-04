@@ -14,14 +14,21 @@ WhatsApp agent for quiet money/lead capture under rules: it speaks only when a p
 pnpm install
 pnpm -r test
 
-# Host (standalone HTTP, default :3000)
+# Host (standalone HTTP via tsx, default :3000)
 KILL_SWITCH=0 WHATSAPP_VERIFY_TOKEN=<token> pnpm --filter @proppane/host start
 
 # Panel (Next.js; also embeds the host in-process and serves /api/webhook/whatsapp)
 pnpm --filter @proppane/panel dev      # http://localhost:3000 (pick another port if host is also running: -p 3001)
 ```
 
-Optional env: `DATABASE_URL` (Postgres), `WHATSAPP_TOKEN`, `LLM_API_KEY`, `KILL_SWITCH=1` (halts all sends).
+Optional env: `DATABASE_URL` (Postgres), `WHATSAPP_TOKEN` + `WHATSAPP_PHONE_NUMBER_ID` (both required for outbound sends), `LLM_API_KEY`, `KILL_SWITCH=1` (halts all sends).
+
+### Outbound sends (current limits)
+
+- Approve-to-send uses the Cloud API in-session sender only when `WHATSAPP_TOKEN` and `WHATSAPP_PHONE_NUMBER_ID` are both set. Without them the approve returns `blocked_send_unconfigured` with the reason; the ticket stays open.
+- `auto` never sends on its own: every send still needs an owner click on *Setujui kirim*, inside the 24h session window.
+- Template fill (`{nama}`, `{unit}`, …) is not built yet. Any text that still contains a `{placeholder}` is refused (`blocked_unfilled_template`), so the shipped SOP templates cannot be sent until template fill lands.
+- A failed send returns `send_failed` with the Cloud API error and puts the ticket back to `open`.
 
 ### Pilot loop
 

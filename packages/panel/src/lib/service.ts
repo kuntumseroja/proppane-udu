@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createHost } from "@proppane/host/src/server.js";
-import type { HostOpts } from "@proppane/host/src/server.js";
-import { SESSION_WINDOW_MS, type ExecutorResult } from "@proppane/core/src/executor.js";
+import type { HostOpts, SendOutcome } from "@proppane/host/src/server.js";
+import { SESSION_WINDOW_MS } from "@proppane/core/src/executor.js";
 import {
   appendCapture,
   capturedSince,
@@ -25,7 +25,7 @@ export interface TicketView extends Ticket {
 
 export type ApproveOutcome =
   | { ok: true; result: "sent" }
-  | { ok: false; error: string; result: ExecutorResult | "unknown_ticket" | "no_mandate" };
+  | { ok: false; error: string; result: SendOutcome["result"] | "unknown_ticket" | "no_mandate" };
 
 export type ConfirmKind = Extract<OutcomeKind, "owner_confirmed_payment" | "lead_booked" | "room_unblocked">;
 
@@ -50,6 +50,9 @@ export const ERRORS: Record<string, string> = {
   blocked_kill_switch: "Kill switch aktif — pengiriman dihentikan.",
   blocked_needs_human: "Tiket memerlukan penanganan manual.",
   draft_only: "Tiket hanya draft (mode observe/off) — tidak ada pengiriman otomatis.",
+  blocked_unfilled_template: "Template masih berisi placeholder ({nama}, {unit}, …) — pesan tidak dikirim.",
+  blocked_send_unconfigured: "Pengiriman WhatsApp belum dikonfigurasi — pesan tidak dikirim.",
+  send_failed: "Pengiriman WhatsApp gagal — tiket dikembalikan ke antrean.",
   no_mandate: "Tiket tidak punya mandat kirim.",
   unknown_ticket: "Tiket tidak ditemukan.",
 };
@@ -100,12 +103,13 @@ export class PanelService {
     if (!view) return { ok: false, error: ERRORS.unknown_ticket, result: "unknown_ticket" };
     if (view.sessionExpired) return { ok: false, error: ERRORS.session_expired, result: "blocked_session_expired" };
     if (!view.mandate) return { ok: false, error: ERRORS.no_mandate, result: "no_mandate" };
-    const result = await this.host.approveAndSend(id);
+    const { result, error } = await this.host.approveAndSend(id);
     if (result === "sent") {
       appendCapture(this.ledger, { id: `sent_${id}`, kind: "message_sent", at: this.now().toISOString() });
       return { ok: true, result };
     }
-    return { ok: false, error: ERRORS[result] ?? result, result };
+    const message = ERRORS[result] ?? result;
+    return { ok: false, error: error ? `${message} (${error})` : message, result };
   }
 
   uploadRoster(csv: string): RosterRow[] {

@@ -15,8 +15,10 @@
 - [ ] Run observe for the agreed period (suggest ≥ 7 days) and review decisions with the owner.
 
 ## Go-live steps (after observe review)
+> Blocked until template fill, webhook signature verification and panel auth land: this build refuses any text with `{placeholders}`, and every shipped SOP template has them.
 - [ ] Owner agrees SOPs (Bahasa rent / maintenance / lead) read correctly.
-- [ ] Flip `acceptMode` to `auto` for one SOP only; keep the rest in `observe`.
+- [ ] Set `WHATSAPP_TOKEN` and `WHATSAPP_PHONE_NUMBER_ID`; without both, approve-send returns `blocked_send_unconfigured`.
+- [ ] Flip `acceptMode` to `auto` for one SOP only; keep the rest in `observe`. Each send still needs an owner click.
 - [ ] Replies are in-session only (24h window). Proactive sends need templates — see below.
 
 ## Confirm value

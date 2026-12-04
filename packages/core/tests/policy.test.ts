@@ -59,4 +59,11 @@ describe("policy eval", () => {
     const [d] = evaluate([trig("minta diskon")], { policy: pol("observe"), assessFn: stub });
     expect(d.kind).toBe("needs_human");
   });
+  it("discount/refund language with no matching rule or mode off -> needs_human, never ignore", () => {
+    const [noRule] = evaluate([{ ...trig("Boleh minta diskon bulan ini?"), kind: "tenant_message" }], { policy: pol("auto") });
+    expect(noRule).toMatchObject({ kind: "needs_human", reason: "discount/refund language" });
+    expect(noRule.kind === "needs_human" && noRule.ruleId).toBeFalsy();
+    const [off] = evaluate([trig("Saya mau refund deposit")], { policy: pol("off"), assessFn: stub });
+    expect(off).toMatchObject({ kind: "needs_human", ruleId: "rent-reminder" });
+  });
 });

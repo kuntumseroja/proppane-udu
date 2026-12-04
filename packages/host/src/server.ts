@@ -9,13 +9,22 @@ import { parseInboundWebhook } from "@proppane/source-whatsapp/src/webhook.js";
 import { resolveParty } from "@proppane/source-whatsapp/src/identity.js";
 import { createStore, type Store } from "./db.js";
 import { assess } from "./llm.js";
+import { createSendPort } from "./send.js";
 
 export interface HostEnv {
   DATABASE_URL?: string;
   WHATSAPP_TOKEN?: string;
+  WHATSAPP_PHONE_NUMBER_ID?: string;
+  WHATSAPP_API_VERSION?: string;
   WHATSAPP_VERIFY_TOKEN?: string;
   LLM_API_KEY?: string;
   KILL_SWITCH?: string;
+}
+
+export interface SendOutcome {
+  result: ExecutorResult | "send_failed";
+  /** Detail for send_failed / blocked_send_unconfigured. */
+  error?: string;
 }
 
 export interface HostOpts {
@@ -57,12 +66,7 @@ export async function createHost(opts: HostOpts = {}) {
   const now = opts.now ?? (() => new Date());
   const roster = opts.roster ?? [];
   const killSwitch = env.KILL_SWITCH === "1";
-  const sendPort: SendPort = opts.sendPort ?? {
-    // Real sends require WhatsApp phone-number wiring (later task); default port refuses.
-    async send() {
-      throw new Error("no send port configured");
-    },
-  };
+  const sendPort: SendPort = opts.sendPort ?? createSendPort(env);
 
   await store.init();
   if (!(await store.getPolicy())) {
@@ -135,24 +139,34 @@ export async function createHost(opts: HostOpts = {}) {
 
   /**
    * Approve a ticket and attempt the send via the executor (kill switch, mandate,
-   * approval and 24h session gates all enforced there). Marks the ticket done only on "sent".
+   * approval, 24h session, template and send-port gates all enforced there).
+   * Marks the ticket done only on "sent"; any refusal or send failure restores the prior status.
    */
-  async function approveAndSend(ticketId: string): Promise<ExecutorResult> {
+  async function approveAndSend(ticketId: string): Promise<SendOutcome> {
     const ticket = (await store.listTickets()).find((t) => t.id === ticketId);
     if (!ticket) throw new Error(`unknown ticket ${ticketId}`);
     const cap = (await store.listCaptures()).find((c) => `tkt_${c.id}` === ticketId);
     if (!cap) throw new Error(`no inbound capture for ${ticketId}`);
     const approved: Ticket = { ...ticket, status: "approved" };
     await store.saveTicket(approved);
-    const result = await runAssignment(approved, sendPort, {
-      to: cap.from,
-      text: approved.mandate?.snapshot.template ?? "",
-      killSwitch,
-      now: now(),
-      lastInboundAt: cap.receivedAt,
-    });
-    if (result === "sent") await store.saveTicket({ ...approved, status: "done" });
-    return result;
+    let outcome: SendOutcome;
+    try {
+      const result = await runAssignment(approved, sendPort, {
+        to: cap.from,
+        text: approved.mandate?.snapshot.template ?? "",
+        killSwitch,
+        now: now(),
+        lastInboundAt: cap.receivedAt,
+      });
+      outcome =
+        result === "blocked_send_unconfigured"
+          ? { result, error: sendPort.unavailableReason }
+          : { result };
+    } catch (e) {
+      outcome = { result: "send_failed", error: (e as Error).message };
+    }
+    await store.saveTicket(outcome.result === "sent" ? { ...approved, status: "done" } : ticket);
+    return outcome;
   }
 
   async function handle(method: string, path: string, req: HttpReq = {}): Promise<HttpRes> {

@@ -19,6 +19,17 @@ const base = { to: "6281", text: "hi", now, lastInboundAt: "2026-12-04T06:00:00Z
 const port = () => ({ send: vi.fn().mockResolvedValue(undefined) });
 
 describe("runAssignment", () => {
+  it("unfilled {placeholder} or empty text is blocked before SendPort is called", async () => {
+    const p = port();
+    expect(await runAssignment(ticket(), p, { ...base, text: "Halo {nama}" })).toBe("blocked_unfilled_template");
+    expect(await runAssignment(ticket(), p, { ...base, text: "  " })).toBe("blocked_unfilled_template");
+    expect(p.send).not.toHaveBeenCalled();
+  });
+  it("port with unavailableReason is blocked_send_unconfigured, send never called", async () => {
+    const p = { ...port(), unavailableReason: "no creds" };
+    expect(await runAssignment(ticket(), p, base)).toBe("blocked_send_unconfigured");
+    expect(p.send).not.toHaveBeenCalled();
+  });
   it("kill-switch blocks send before SendPort is called", async () => {
     const p = port();
     expect(await runAssignment(ticket(mandate({ humanRequired: true })), p, { ...base, killSwitch: true })).toBe("blocked_kill_switch");

@@ -23,8 +23,19 @@ beforeEach(async () => {
   send = vi.fn().mockResolvedValue(undefined);
   svc = await PanelService.create({ env: { KILL_SWITCH: "0" }, sendPort: { send }, now: () => NOW });
   setServiceForTests(Promise.resolve(svc));
-  await svc.setMode("inbound-lead-qualify", "auto");
+  await autoLeadFilled(svc);
 });
+
+/** Lead SOP on auto with a placeholder-free template (template fill is not built yet). */
+async function autoLeadFilled(s: PanelService) {
+  await s.setMode("inbound-lead-qualify", "auto");
+  const p = (await s.host.store.getPolicy())!;
+  await s.host.store.savePolicy({
+    ...p,
+    version: p.version + 1,
+    rules: p.rules.map((r) => (r.id === "inbound-lead-qualify" ? { ...r, template: "Halo, terima kasih atas minat Anda." } : r)),
+  });
+}
 
 const inbound = (id: string, t: string) => svc.host.handle("POST", "/webhook/whatsapp", { body: waBody(id, "6289999999999", "Halo, kamar kosong?", t) });
 
@@ -58,6 +69,28 @@ describe("approve-send", () => {
     const r = await api.approveSend("tkt_w3");
     expect(r.status).toBe(409);
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it("send failure → 409 with error surfaced, ticket back to open (not stuck approved)", async () => {
+    send.mockRejectedValueOnce(new Error("whatsapp send failed: 500 upstream"));
+    await inbound("w4", FRESH);
+    const r = await api.approveSend("tkt_w4");
+    expect(r.status).toBe(409);
+    expect(r.body).toMatchObject({ ok: false, result: "send_failed" });
+    expect(JSON.stringify(r.body)).toContain("500 upstream");
+    expect((await svc.getTicket("tkt_w4"))!.status).toBe("open");
+  });
+
+  it("no WhatsApp credentials → 409 blocked_send_unconfigured, no throw, ticket open", async () => {
+    const bare = await PanelService.create({ env: { KILL_SWITCH: "0" }, now: () => NOW });
+    setServiceForTests(Promise.resolve(bare));
+    await autoLeadFilled(bare);
+    await bare.host.handle("POST", "/webhook/whatsapp", { body: waBody("w5", "6289999999999", "Halo", FRESH) });
+    const r = await api.approveSend("tkt_w5");
+    expect(r.status).toBe(409);
+    expect(r.body).toMatchObject({ ok: false, result: "blocked_send_unconfigured" });
+    expect(JSON.stringify(r.body)).toContain("WHATSAPP_PHONE_NUMBER_ID");
+    expect((await bare.getTicket("tkt_w5"))!.status).toBe("open");
   });
 
   it("unknown ticket → 404", async () => {

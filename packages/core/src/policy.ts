@@ -24,13 +24,13 @@ export function forcesHuman(t: Trigger): boolean {
 export function evaluateTrigger(t: Trigger, ctx: EvalContext): Decision {
   const { policy } = ctx;
   const rule = policy.rules.find((r) => r.trigger === t.kind);
+  // Discount/refund requests always reach a human, even with no matching rule or a rule set to off.
+  if (forcesHuman(t))
+    return { kind: "needs_human", ruleId: rule?.id, reason: "discount/refund language" };
   // No matching rule => ignore; policy.defaultMode intentionally does not apply here.
   if (!rule) return { kind: "ignore", reason: `no rule for ${t.kind}` };
   const mode = rule.mode;
   if (mode === "off") return { kind: "ignore", reason: "mode off" };
-
-  if (forcesHuman(t))
-    return { kind: "needs_human", ruleId: rule.id, reason: "discount/refund language" };
 
   const a = (ctx.assessFn ?? defaultAssess)(t, rule);
   if (a.humanRequired)
