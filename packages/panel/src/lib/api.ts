@@ -1,4 +1,4 @@
-import { getService, ERRORS } from "./service";
+import { getService, ERRORS, DuplicateCaptureError } from "./service";
 import type { AcceptMode } from "@proppane/core/src/types.js";
 import type { ConfirmKind } from "./service";
 
@@ -7,6 +7,7 @@ export interface ApiResult {
   body: unknown;
 }
 
+// PILOT: localhost only until auth.
 /** Framework-free handlers: route files are thin adapters, tests call these directly. */
 export const api = {
   async listTickets(): Promise<ApiResult> {
@@ -39,6 +40,7 @@ export const api = {
     try {
       return { status: 200, body: svc.confirmCapture(b.kind as ConfirmKind, b) };
     } catch (e) {
+      if (e instanceof DuplicateCaptureError) return { status: 409, body: { error: e.message } };
       return { status: 400, body: { error: (e as Error).message } };
     }
   },

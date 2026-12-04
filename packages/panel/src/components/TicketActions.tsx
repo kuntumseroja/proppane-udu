@@ -32,7 +32,7 @@ export function TicketActions({ id, sessionExpired }: { id: string; sessionExpir
     setNote(null);
     const r = await post("/api/captures/confirm", {
       kind,
-      id: `${kind}:${id}`,
+      id: `${kind}:${id}:${crypto.randomUUID()}`, // unique per click: a 2nd payment on the same ticket is a new capture
       amountIdr: kind === "owner_confirmed_payment" ? Number(amount) : undefined,
     });
     setNote(r.ok ? `${label} tercatat` : (r.data.error ?? "Gagal mencatat"));

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createHost } from "@proppane/host/src/server.js";
 import type { HostOpts } from "@proppane/host/src/server.js";
 import { SESSION_WINDOW_MS, type ExecutorResult } from "@proppane/core/src/executor.js";
@@ -35,6 +36,12 @@ export function startOfDayWib(now: Date): Date {
   const shifted = new Date(now.getTime() + WIB_OFFSET_MS);
   shifted.setUTCHours(0, 0, 0, 0);
   return new Date(shifted.getTime() - WIB_OFFSET_MS);
+}
+
+export class DuplicateCaptureError extends Error {
+  constructor(id: string) {
+    super(`Capture ${id} sudah tercatat — tidak dicatat ulang.`);
+  }
 }
 
 export const ERRORS: Record<string, string> = {
@@ -111,8 +118,10 @@ export class PanelService {
     if (kind === "owner_confirmed_payment" && !(Number(opts.amountIdr) > 0))
       throw new Error("amountIdr must be a positive number");
     const at = this.now().toISOString();
-    const id = opts.id ?? `${kind}_${at}_${this.ledger.events.length}`;
-    if (this.ledger.events.some((e) => e.id === id)) return this.summary(); // idempotent
+    // No id => server-generated unique id, so repeated confirms each count (e.g. two payments).
+    // Explicit id (client retry key) that already exists is rejected loudly, never silently dropped.
+    const id = opts.id ?? `${kind}_${randomUUID()}`;
+    if (this.ledger.events.some((e) => e.id === id)) throw new DuplicateCaptureError(id);
     appendCapture(this.ledger, {
       id,
       kind,
@@ -147,6 +156,7 @@ export class PanelService {
 
 const KEY = Symbol.for("proppane.panel.service");
 
+// PILOT: localhost only until auth. Panel pages and /api/* routes have no authentication yet.
 /** Process-wide singleton (pilot: panel and host share one in-process store). */
 export function getService(): Promise<PanelService> {
   const g = globalThis as unknown as Record<symbol, Promise<PanelService> | undefined>;

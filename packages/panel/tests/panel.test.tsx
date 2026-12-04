@@ -89,14 +89,25 @@ describe("roster + captured today + modes", () => {
     expect(svc.roster).toHaveLength(1);
   });
 
-  it("confirm → summary: IDR, leads, rooms; idempotent by id; rejects bad input", async () => {
-    await api.confirmCapture({ kind: "owner_confirmed_payment", amountIdr: 1_500_000, id: "p1" });
+  it("confirm → summary: IDR, leads, rooms; rejects bad input", async () => {
     await api.confirmCapture({ kind: "owner_confirmed_payment", amountIdr: 1_500_000, id: "p1" });
     await api.confirmCapture({ kind: "lead_booked" });
     await api.confirmCapture({ kind: "room_unblocked" });
     expect((await api.summary()).body).toEqual({ idr: 1_500_000, leadsBooked: 1, roomsUnblocked: 1 });
     expect((await api.confirmCapture({ kind: "owner_confirmed_payment" })).status).toBe(400);
     expect((await api.confirmCapture({ kind: "message_sent" })).status).toBe(400);
+  });
+
+  it("second Tandai lunas is never silently dropped: no id → both count; reused id → 409", async () => {
+    await api.confirmCapture({ kind: "owner_confirmed_payment", amountIdr: 1_000_000 });
+    await api.confirmCapture({ kind: "owner_confirmed_payment", amountIdr: 500_000 });
+    expect(svc.summary().idr).toBe(1_500_000);
+
+    expect((await api.confirmCapture({ kind: "owner_confirmed_payment", amountIdr: 200_000, id: "dup" })).status).toBe(200);
+    const dup = await api.confirmCapture({ kind: "owner_confirmed_payment", amountIdr: 200_000, id: "dup" });
+    expect(dup.status).toBe(409);
+    expect(JSON.stringify(dup.body)).toContain("sudah tercatat");
+    expect(svc.summary().idr).toBe(1_700_000); // duplicate not double-counted
   });
 
   it("'today' starts at midnight WIB", () => {
