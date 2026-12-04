@@ -40,6 +40,13 @@ describe("runAssignment", () => {
     expect(await runAssignment(ticket(mandate({ humanRequired: true })), p, base)).toBe("blocked_needs_human");
     expect(p.send).not.toHaveBeenCalled();
   });
+  it("auto mandate with non-approved ticket never sends", async () => {
+    const p = port();
+    for (const status of ["open", "denied", "done"] as const) {
+      expect(await runAssignment({ ...ticket(), status }, p, base)).toBe("blocked_needs_human");
+    }
+    expect(p.send).not.toHaveBeenCalled();
+  });
   it("session_expired when outside 24h window", async () => {
     const p = port();
     expect(await runAssignment(ticket(), p, { ...base, lastInboundAt: "2026-12-03T11:59:00Z" })).toBe("blocked_session_expired");

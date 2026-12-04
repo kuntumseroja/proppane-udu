@@ -31,6 +31,7 @@ export async function runAssignment(
   const m = ticket.mandate;
   if (!m || m.mode !== "auto") return "draft_only"; // observe/off never send
   if (m.humanRequired) return "blocked_needs_human";
+  if (ticket.status !== "approved") return "blocked_needs_human";
   const last = opts.lastInboundAt ? Date.parse(opts.lastInboundAt) : NaN;
   if (Number.isNaN(last) || opts.now.getTime() - last >= SESSION_WINDOW_MS) {
     return "blocked_session_expired";
