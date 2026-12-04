@@ -49,4 +49,14 @@ describe("policy eval", () => {
     const [b] = evaluate([trig()], { policy: p, assessFn: () => ({ confidence: 0.5 }) });
     expect(b.kind).toBe("needs_human");
   });
+  it("stem variants (discounted, refunds, diskonnya) force needs_human", () => {
+    for (const txt of ["it was discounted", "any refunds?", "bisa diskonnya?", "ada potongan?"]) {
+      const [d] = evaluate([trig(txt)], { policy: pol("auto"), assessFn: stub });
+      expect(d.kind).toBe("needs_human");
+    }
+  });
+  it("discount language in observe mode -> needs_human", () => {
+    const [d] = evaluate([trig("minta diskon")], { policy: pol("observe"), assessFn: stub });
+    expect(d.kind).toBe("needs_human");
+  });
 });

@@ -13,7 +13,7 @@ export interface EvalContext {
 }
 
 const HUMAN_FORCE =
-  /\b(discount|refund|diskon|potongan|keringanan|pengembalian dana|refund)\b/i;
+  /\b(discount\w*|refund\w*|diskon\w*|potongan\w*|keringanan|pengembalian dana)\b/i;
 
 export const defaultAssess: AssessFn = () => ({ confidence: 1 });
 
@@ -24,8 +24,9 @@ export function forcesHuman(t: Trigger): boolean {
 export function evaluateTrigger(t: Trigger, ctx: EvalContext): Decision {
   const { policy } = ctx;
   const rule = policy.rules.find((r) => r.trigger === t.kind);
-  const mode = rule ? rule.mode : policy.defaultMode;
+  // No matching rule => ignore; policy.defaultMode intentionally does not apply here.
   if (!rule) return { kind: "ignore", reason: `no rule for ${t.kind}` };
+  const mode = rule.mode;
   if (mode === "off") return { kind: "ignore", reason: "mode off" };
 
   if (forcesHuman(t))
