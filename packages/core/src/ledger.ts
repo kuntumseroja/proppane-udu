@@ -26,7 +26,8 @@ export function capturedSince(store: LedgerStore, since: Date) {
   const t = since.getTime();
   const out = { idr: 0, leadsBooked: 0, roomsUnblocked: 0 };
   for (const e of store.events) {
-    if (new Date(e.at).getTime() < t) continue;
+    const at = new Date(e.at).getTime();
+    if (Number.isNaN(at) || at < t) continue; // invalid timestamps never count
     switch (e.kind) {
       case "owner_confirmed_payment": out.idr += e.amountIdr ?? 0; break;
       case "lead_booked": out.leadsBooked++; break;
