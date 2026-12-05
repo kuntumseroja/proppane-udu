@@ -4,6 +4,84 @@ WhatsApp agent for quiet money/lead capture under rules: it speaks only when a p
 
 > **Warning:** installs default to `observe` mode — it records decisions but sends nothing. Switching to `auto` is an explicit opt-in.
 
+**Docs:** [Operating guide](docs/ops-guide.md) · [Pilot checklist](docs/pilot-checklist.md)
+
+## Architecture
+
+Monorepo packages: `core` (policy + tickets + ledger), `source-whatsapp` (webhook + send), `host` (wire loop + store), `panel` (operator UI).
+
+```mermaid
+flowchart TB
+  subgraph channels [Channels]
+    WA[WhatsApp Cloud API]
+  end
+
+  subgraph runtime [proppane-udu]
+    SRC[source-whatsapp]
+    HOST[host]
+    CORE[core]
+    PANEL[panel Next.js]
+    STORE[(MemoryStore / Postgres)]
+  end
+
+  WA -->|inbound webhook| SRC
+  SRC -->|Trigger| HOST
+  HOST --> CORE
+  CORE -->|Decision / Ticket / Mandate| HOST
+  HOST --> STORE
+  PANEL --> HOST
+  PANEL -->|Setujui kirim / Tandai lunas| HOST
+  HOST -->|SendPort in-session only| SRC
+  SRC -->|outbound| WA
+  PANEL -->|Captured today / tickets| STORE
+```
+
+### Package map
+
+| Package | Role |
+|---------|------|
+| `@proppane/core` | Types, roster CSV, policy Eval (`off` / `observe` / `auto`), SOP pack, executor, capture ledger |
+| `@proppane/source-whatsapp` | Parse inbound 1:1 chats, normalize phone, in-session Cloud API send |
+| `@proppane/host` | Webhook HTTP, `processTriggers`, kill-switch, `approveAndSend`, store |
+| `@proppane/panel` | Operator UI + `/api/*` (embeds host in-process for pilot) |
+
+## Flow
+
+End-to-end capture loop (dsh-style: Source → Eval → Ticket → Executor → Channel).
+
+```mermaid
+flowchart LR
+  A[WA inbound] --> B[parseInboundWebhook]
+  B --> C{1:1 chat?}
+  C -->|group| Z[drop]
+  C -->|yes| D[lookupParty phone]
+  D --> E[Eval + SOP rules]
+  E --> F{Decision}
+  F -->|ignore| G[recorded]
+  F -->|observe_would_accept| H[record would-do]
+  F -->|needs_human| I[open Ticket]
+  F -->|accept| I
+  I --> J[Panel queue]
+  J --> K{Owner}
+  K -->|Setujui kirim| L[Executor]
+  L --> M{Gates}
+  M -->|kill-switch / expired / unfilled template| N[block + keep or restore status]
+  M -->|ok| O[SendPort → WA]
+  K -->|Tandai lunas / Lead booked| P[Capture ledger]
+  P --> Q[Captured today streak]
+```
+
+### Policy modes
+
+```mermaid
+stateDiagram-v2
+  [*] --> observe: default install
+  observe --> auto: owner flips one SOP after review
+  auto --> observe: noisy or unsafe
+  observe --> off: pause inferred work
+  off --> observe: resume recording
+```
+
 ## Pilot quick start (30-day wedge)
 
 > **LOCALHOST ONLY.** Panel pages and `/api/*` have no auth and the webhook does not yet verify `X-Hub-Signature-256`. Do not expose either to the internet. See [docs/pilot-checklist.md](docs/pilot-checklist.md).
