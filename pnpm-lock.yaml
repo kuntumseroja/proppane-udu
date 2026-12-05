@@ -45,31 +45,6 @@ importers:
         specifier: ^2.1.0
         version: 2.1.9(@types/node@22.20.7)
 
-  packages/lp:
-    dependencies:
-      next:
-        specifier: ^15.1.0
-        version: 15.5.29(@types/node@22.20.7)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      react:
-        specifier: ^19.0.0
-        version: 19.3.1
-      react-dom:
-        specifier: ^19.0.0
-        version: 19.3.1(react@19.3.1)
-    devDependencies:
-      '@types/node':
-        specifier: ^22.0.0
-        version: 22.20.7
-      '@types/react':
-        specifier: ^19.0.0
-        version: 19.3.3
-      '@types/react-dom':
-        specifier: ^19.0.0
-        version: 19.3.0(@types/react@19.3.3)
-      typescript:
-        specifier: ^5.6.0
-        version: 5.9.3
-
   packages/panel:
     dependencies:
       '@proppane/core':

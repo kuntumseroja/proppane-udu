@@ -4,8 +4,9 @@ WhatsApp agent for quiet money/lead capture under rules: it speaks only when a p
 
 > **Warning:** installs default to `observe` mode — it records decisions but sends nothing. Switching to `auto` is an explicit opt-in.
 
-**Docs:** [Operating guide](docs/ops-guide.md) · [Pilot checklist](docs/pilot-checklist.md)  
-**Landing page:** `pnpm --filter @proppane/lp dev` → http://localhost:3010
+**Docs:** [Operating guide](docs/ops-guide.md) · [Pilot checklist](docs/pilot-checklist.md)
+
+**Landing page (separate repo):** [proppane-lp](https://github.com/kuntumseroja/proppane-lp)
 
 ## Architecture
 
@@ -20,7 +21,6 @@ Proppane is a **control-plane for scarce attention**, not a chatty FAQ bot. Insp
 | **`core`** | Roster join, SOP rules, Eval, tickets, executor gates, capture ledger | HTTP, Meta tokens, UI |
 | **`host`** | Wire loop, store, kill-switch, `approveAndSend` | Visual design |
 | **`panel`** | Owner queue, roster upload, confirm payment / lead | Silent auto-send without a click |
-| **`lp`** | Marketing landing page (static export) | Product runtime |
 
 **Invariant:** the agent may *propose* capture work; **money-moving or customer-facing send still needs a human** (approve click). The capture meter rises only on **owner-confirmed** outcomes (`Tandai lunas`, `Lead booked`), never on “messages sent.”
 
@@ -60,7 +60,6 @@ flowchart TB
 | `@proppane/source-whatsapp` | Parse inbound 1:1 chats, normalize phone, in-session Cloud API send |
 | `@proppane/host` | Webhook HTTP, `processTriggers`, kill-switch, `approveAndSend`, store |
 | `@proppane/panel` | Operator UI + `/api/*` (embeds host in-process for pilot) |
-| `@proppane/lp` | Public landing page (`pnpm --filter @proppane/lp dev`) |
 
 ### Data the system needs
 
