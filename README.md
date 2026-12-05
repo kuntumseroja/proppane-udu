@@ -4,11 +4,27 @@ WhatsApp agent for quiet money/lead capture under rules: it speaks only when a p
 
 > **Warning:** installs default to `observe` mode — it records decisions but sends nothing. Switching to `auto` is an explicit opt-in.
 
-**Docs:** [Operating guide](docs/ops-guide.md) · [Pilot checklist](docs/pilot-checklist.md)
+**Docs:** [Operating guide](docs/ops-guide.md) · [Pilot checklist](docs/pilot-checklist.md)  
+**Landing page:** `pnpm --filter @proppane/lp dev` → http://localhost:3010
 
 ## Architecture
 
-Monorepo packages: `core` (policy + tickets + ledger), `source-whatsapp` (webhook + send), `host` (wire loop + store), `panel` (operator UI).
+Proppane is a **control-plane for scarce attention**, not a chatty FAQ bot. Inspiration is the DeepSeek dsh-superagent pattern (Source → Eval → Ticket/Mandate → Executor → Channel), applied to **money / lead / ops capture** on WhatsApp instead of GitHub PRs.
+
+### What each layer owns
+
+| Layer | Owns | Does not own |
+|-------|------|----------------|
+| **Channel (WhatsApp)** | Delivery of inbound/outbound messages | Business rules or “should we act?” |
+| **`source-whatsapp`** | Parse webhook, drop groups, normalize phone, Cloud API send | Policy decisions |
+| **`core`** | Roster join, SOP rules, Eval, tickets, executor gates, capture ledger | HTTP, Meta tokens, UI |
+| **`host`** | Wire loop, store, kill-switch, `approveAndSend` | Visual design |
+| **`panel`** | Owner queue, roster upload, confirm payment / lead | Silent auto-send without a click |
+| **`lp`** | Marketing landing page (static export) | Product runtime |
+
+**Invariant:** the agent may *propose* capture work; **money-moving or customer-facing send still needs a human** (approve click). The capture meter rises only on **owner-confirmed** outcomes (`Tandai lunas`, `Lead booked`), never on “messages sent.”
+
+### Runtime diagram
 
 ```mermaid
 flowchart TB
@@ -44,10 +60,64 @@ flowchart TB
 | `@proppane/source-whatsapp` | Parse inbound 1:1 chats, normalize phone, in-session Cloud API send |
 | `@proppane/host` | Webhook HTTP, `processTriggers`, kill-switch, `approveAndSend`, store |
 | `@proppane/panel` | Operator UI + `/api/*` (embeds host in-process for pilot) |
+| `@proppane/lp` | Public landing page (`pnpm --filter @proppane/lp dev`) |
 
-## Flow
+### Data the system needs
 
-End-to-end capture loop (dsh-style: Source → Eval → Ticket → Executor → Channel).
+- **Roster CSV** (`phone,room,due_date,amount_idr,status`) — joins WA phone → tenant. Unknown phone → **lead**.
+- **Policy / SOP** — three day-one packs: rent reminder, inbound lead qualify, maintenance unblock (Bahasa templates).
+- **Tickets** — work the owner must see; Mandate snapshots *why* work was allowed.
+- **Capture ledger** — confirmed IDR / leads / rooms unblocked for the “tertangkap hari ini” streak.
+
+Pilot default store is **in-memory** (restart wipes state). Postgres is sketched for later durable runs.
+
+## How it works
+
+### 1. Something arrives on WhatsApp
+
+Meta posts to the webhook (`/api/webhook/whatsapp` on the panel, or the host route). The WhatsApp source:
+
+1. Accepts **1:1** chats only (groups dropped).
+2. Normalizes the sender phone.
+3. Looks up the roster → `tenant` or `lead`.
+4. Emits a **Trigger** into the host.
+
+### 2. Eval decides whether new work starts
+
+`core` runs policy Eval against the active SOP pack and accept mode:
+
+| Decision | Meaning |
+|----------|---------|
+| `ignore` | No matching work (or mode `off` for inferred cases) |
+| `observe_would_accept` | Rule matched, but mode is `observe` — **record only, no send** |
+| `needs_human` | e.g. discount/refund language, or money-sensitive SOP — open a ticket for the owner |
+| `accept` | Mode `auto` and rule matched — ticket may be prepared; **send still waits for panel approve** |
+
+Discount / refund wording is forced to **needs_human** even when no SOP rule matched, so roster tenants asking for potongan are not silently ignored.
+
+### 3. Owner acts on the panel
+
+Open tickets appear on `/`. Typical actions:
+
+- **Setujui kirim** — run the executor (send path).
+- **Tandai lunas** — append `owner_confirmed_payment` to the ledger.
+- **Lead booked** — append `lead_booked`.
+
+### 4. Executor gates before any outbound
+
+Before Cloud API send, the executor checks, in order:
+
+1. **Kill-switch** (`KILL_SWITCH=1`) → block  
+2. Observe / missing mandate → draft only  
+3. Human-required mandate → block  
+4. Ticket must be **approved**  
+5. **24h session** window (in-session replies only in P1)  
+6. **No unfilled `{placeholders}`** in template text  
+7. WhatsApp credentials configured (`WHATSAPP_TOKEN` + `WHATSAPP_PHONE_NUMBER_ID`)
+
+Failed or blocked sends restore ticket status so nothing stays stuck “approved” after a failed delivery.
+
+### End-to-end flow
 
 ```mermaid
 flowchart LR
@@ -73,6 +143,14 @@ flowchart LR
 
 ### Policy modes
 
+Start narrow. Widen only after observe logs look right.
+
+| Mode | Effect |
+|------|--------|
+| `observe` (default) | Log what the agent *would* do; send nothing |
+| `auto` | Allow accepts under rules; owner still clicks **Setujui kirim** |
+| `off` | Stop inferred candidates |
+
 ```mermaid
 stateDiagram-v2
   [*] --> observe: default install
@@ -81,6 +159,8 @@ stateDiagram-v2
   observe --> off: pause inferred work
   off --> observe: resume recording
 ```
+
+Flip **one SOP at a time** after roughly a week of observe review. See [docs/ops-guide.md](docs/ops-guide.md).
 
 ## Pilot quick start (30-day wedge)
 
